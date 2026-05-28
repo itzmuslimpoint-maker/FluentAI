@@ -159,9 +159,12 @@ export default function PracticeSection({
         rec.continuous = true;
         rec.interimResults = true;
         rec.lang = 'en-US';
+        rec.maxAlternatives = 1;
 
         // Only interrupt AI when we detect actual speech words (not just noise)
         let hasDetectedRealSpeech = false;
+        let restartAttempts = 0;
+        const maxRestartAttempts = 5;
 
         const interruptAIIfSpeaking = () => {
           if (isSpeakingRef.current && hasDetectedRealSpeech) {
@@ -172,9 +175,43 @@ export default function PracticeSection({
           resetLongSilenceTimeout();
         };
 
+        const safeRestart = (delayMs: number = 300) => {
+          if (!isCallingRef.current) {
+            setIsListeningMic(false);
+            return;
+          }
+          if (restartAttempts >= maxRestartAttempts) {
+            console.warn("SpeechRecognition: Max restart attempts reached. Resetting counter after delay.");
+            setTimeout(() => {
+              restartAttempts = 0;
+              safeRestart(500);
+            }, 3000);
+            return;
+          }
+          setTimeout(() => {
+            if (!isCallingRef.current) return;
+            restartAttempts++;
+            try {
+              rec.start();
+              // Reset restart counter on successful start after a short delay
+              setTimeout(() => { restartAttempts = Math.max(0, restartAttempts - 1); }, 5000);
+            } catch (err: any) {
+              console.warn("SpeechRecognition restart failed:", err.message);
+              // If it fails because it's already running, that's fine
+              if (err.message?.includes('already started')) {
+                restartAttempts = 0;
+                return;
+              }
+              // Try again with a longer delay
+              safeRestart(Math.min(delayMs * 2, 4000));
+            }
+          }, delayMs);
+        };
+
         rec.onstart = () => {
           setIsListeningMic(true);
           hasDetectedRealSpeech = false;
+          restartAttempts = 0; // Reset on successful start
           resetLongSilenceTimeout();
         };
 
@@ -195,17 +232,28 @@ export default function PracticeSection({
         };
 
         rec.onresult = (event: any) => {
+          // Don't process mic input while AI is actively speaking (prevents echo/feedback loop)
+          if (isSpeakingRef.current) {
+            return;
+          }
+
           hasDetectedRealSpeech = true;
           interruptAIIfSpeaking();
 
           let interim = '';
           let final = '';
           for (let i = event.resultIndex; i < event.results.length; ++i) {
-            const part = event.results[i][0].transcript;
+            const transcript = event.results[i][0].transcript;
+            const confidence = event.results[i][0].confidence;
+            
             if (event.results[i].isFinal) {
-              final += part;
+              // Only accept final results with reasonable confidence (> 0.3)
+              // confidence is 0 in some browsers for interim, so we only filter finals
+              if (confidence === undefined || confidence > 0.3) {
+                final += transcript;
+              }
             } else {
-              interim += part;
+              interim += transcript;
             }
           }
 
@@ -222,12 +270,11 @@ export default function PracticeSection({
           }
 
           // Trigger AI response after 2.2s of silence (natural conversation pause)
-          // This gives users time to think mid-sentence without triggering premature AI responses
           doneSpeakingTimeoutRef.current = setTimeout(() => {
             const submissionText = accumulatedTranscriptRef.current.trim();
-            if (submissionText.length > 2) {
+            if (submissionText.length > 2 && !isSpeakingRef.current) {
               hasDetectedRealSpeech = false;
-              processUserVoiceResponse(submissionText);
+              processUserVoiceResponseSafe(submissionText);
             }
           }, 2200);
 
@@ -235,36 +282,44 @@ export default function PracticeSection({
         };
 
         rec.onerror = (e: any) => {
-          console.warn('SpeechRecognition error:', e.error);
-          // Auto-recover from transient errors
-          if (e.error === 'network' || e.error === 'audio-capture') {
-            setTimeout(() => {
-              if (isCallingRef.current) {
-                try { rec.start(); } catch (err) {}
-              }
-            }, 1000);
+          const errorType = e.error || 'unknown';
+          console.warn('SpeechRecognition error:', errorType);
+          
+          switch (errorType) {
+            case 'no-speech':
+              // Browser detected no speech for too long — this is normal, just restart
+              safeRestart(200);
+              break;
+            case 'audio-capture':
+              // Mic not available — retry after a bit
+              safeRestart(2000);
+              break;
+            case 'network':
+              // Network issue — retry with backoff
+              safeRestart(3000);
+              break;
+            case 'not-allowed':
+            case 'service-not-available':
+              // Permission denied or service unavailable — stop trying
+              console.error("SpeechRecognition permanently failed:", errorType);
+              setIsListeningMic(false);
+              break;
+            case 'aborted':
+              // Aborted (usually by us) — restart if still in call
+              safeRestart(500);
+              break;
+            default:
+              // Unknown error — try to recover
+              safeRestart(1000);
+              break;
           }
         };
 
         rec.onend = () => {
           hasDetectedRealSpeech = false;
-          // Continuous self-healing loop restart with brief delay to prevent rapid cycling
+          // Continuous self-healing loop restart
           if (isCallingRef.current) {
-            setTimeout(() => {
-              if (isCallingRef.current) {
-                try {
-                  rec.start();
-                } catch (err) {
-                  console.log("SpeechRecognition restart delayed retry:", err);
-                  // Retry once more after a longer delay
-                  setTimeout(() => {
-                    if (isCallingRef.current) {
-                      try { rec.start(); } catch (e) {}
-                    }
-                  }, 2000);
-                }
-              }
-            }, 300);
+            safeRestart(200);
           } else {
             setIsListeningMic(false);
           }
@@ -275,6 +330,8 @@ export default function PracticeSection({
           rec.start();
         } catch (err) {
           console.log("Initial SpeechRecognition launch failed:", err);
+          // Try once more after a short delay
+          safeRestart(1000);
         }
       } else {
         console.warn("SpeechRecognition is not supported natively in this browser.");
@@ -422,6 +479,12 @@ export default function PracticeSection({
   };
 
   const processUserVoiceResponse = async (text: string) => {
+    // GUARD: Don't send another request while one is already in progress
+    if (isLoadingReplyRef.current) {
+      console.log("Skipping — AI is already processing a reply.");
+      return;
+    }
+
     if (longSilenceTimeoutRef.current) {
       clearTimeout(longSilenceTimeoutRef.current);
     }
@@ -440,60 +503,119 @@ export default function PracticeSection({
     setMessages(prev => [...prev, userMsg]);
     setIsLoadingReply(true);
 
-    try {
-      const resp = await fetch('/api/coach/respond', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          message: text,
-          history: messagesRef.current.slice(-5),
-          session: activeSessionRef.current,
-          coach: {
-            name: currentCoach.name,
-            accent: currentCoach.accent,
-            coachStyle: userProfile.coachStyle,
-            speed: currentCoach.speed
-          },
-          userLevel: userProfile.level
-        })
-      });
+    // Helper to always speak a fallback so the user never gets silence
+    const speakFallback = (userText: string) => {
+      const fallbacks = [
+        `Oh nice, I like how you put that! Could you tell me a bit more? Maybe from a different angle?`,
+        `Hmm interesting! That's a good point. Can you expand on that a little?`,
+        `Right, got it! I'd love to hear more about your thoughts on this. What else comes to mind?`,
+        `Okay, that makes sense! Let me think... So what would you say is the most important part of that?`,
+        `Good one! I'm curious — why do you feel that way? Tell me more.`
+      ];
+      const randomFallback = fallbacks[Math.floor(Math.random() * fallbacks.length)];
 
-      const data = await resp.json();
-      
-      if (data.replyText) {
-        const aiMsg: Message = {
-          id: 'ai_' + Date.now(),
-          sender: 'ai',
-          text: data.replyText,
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          corrections: {
-            original: text,
-            corrected: data.correctedText || text,
-            explanation: data.grammarComment || 'Your phrasing was good!',
-            wrongWords: data.wrongWords || []
-          }
-        };
-
-        setMessages(prev => [...prev, aiMsg]);
-        setLatestAiReplyText(data.replyText);
-        speakAI(data.replyText);
-      }
-    } catch (err) {
-      console.error("Coach responses query failure, playing fallback conversation builder:", err);
-      const genericReply = `Oh nice, I like how you put that! Could you tell me a bit more? Maybe from a different angle — I'm curious to hear your perspective on it.`;
-      
       const aiFallbackMsg: Message = {
         id: 'ai_fallback_' + Date.now(),
         sender: 'ai',
-        text: genericReply,
+        text: randomFallback,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       };
-      
+
       setMessages(prev => [...prev, aiFallbackMsg]);
-      setLatestAiReplyText(genericReply);
-      speakAI(genericReply);
+      setLatestAiReplyText(randomFallback);
+      speakAI(randomFallback);
+    };
+
+    // Retry logic: attempt up to 2 times
+    let attempts = 0;
+    const maxAttempts = 2;
+
+    while (attempts < maxAttempts) {
+      attempts++;
+      try {
+        const resp = await fetch('/api/coach/respond', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            message: text,
+            history: messagesRef.current.slice(-5),
+            session: activeSessionRef.current,
+            coach: {
+              name: currentCoach.name,
+              accent: currentCoach.accent,
+              coachStyle: userProfile.coachStyle,
+              speed: currentCoach.speed
+            },
+            userLevel: userProfile.level
+          })
+        });
+
+        // Handle non-OK responses (500, 400, etc.) — don't try to parse replyText from error JSON
+        if (!resp.ok) {
+          console.warn(`Server returned ${resp.status} on attempt ${attempts}`);
+          if (attempts < maxAttempts) {
+            await new Promise(r => setTimeout(r, 1000)); // Wait 1s before retry
+            continue;
+          }
+          // All retries failed — use fallback
+          speakFallback(text);
+          return;
+        }
+
+        const data = await resp.json();
+
+        // Validate that we actually got a reply
+        if (data.replyText && data.replyText.trim().length > 0) {
+          const aiMsg: Message = {
+            id: 'ai_' + Date.now(),
+            sender: 'ai',
+            text: data.replyText,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            corrections: {
+              original: text,
+              corrected: data.correctedText || text,
+              explanation: data.grammarComment || 'Your phrasing was good!',
+              wrongWords: data.wrongWords || []
+            }
+          };
+
+          setMessages(prev => [...prev, aiMsg]);
+          setLatestAiReplyText(data.replyText);
+          speakAI(data.replyText);
+          return; // SUCCESS — exit the retry loop
+        } else {
+          // Server returned 200 but no replyText — treat as failure
+          console.warn("Server returned OK but empty replyText on attempt", attempts);
+          if (attempts < maxAttempts) {
+            await new Promise(r => setTimeout(r, 800));
+            continue;
+          }
+          speakFallback(text);
+          return;
+        }
+
+      } catch (err) {
+        console.error(`Coach API call failed on attempt ${attempts}:`, err);
+        if (attempts < maxAttempts) {
+          await new Promise(r => setTimeout(r, 1000));
+          continue;
+        }
+        // Final attempt failed — always give a spoken response
+        speakFallback(text);
+        return;
+      }
+    }
+
+    // Safety net — should never reach here, but just in case
+    speakFallback(text);
+  };
+
+  // Wrap processUserVoiceResponse to always clean up loading state
+  const processUserVoiceResponseSafe = async (text: string) => {
+    try {
+      await processUserVoiceResponse(text);
     } finally {
       setIsLoadingReply(false);
     }

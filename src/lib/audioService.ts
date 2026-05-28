@@ -224,18 +224,42 @@ export function playVoice(
 
           utterance.rate = profile.speed;
           
-          utterance.onend = () => {
-            if (activePlaybackId === playbackId) {
-              onEnd?.();
-            }
-          };
-          utterance.onerror = () => {
-            if (activePlaybackId === playbackId) {
+          let endCalled = false;
+          const safeEnd = () => {
+            if (!endCalled && activePlaybackId === playbackId) {
+              endCalled = true;
               onEnd?.();
             }
           };
 
+          utterance.onend = () => {
+            safeEnd();
+          };
+          utterance.onerror = () => {
+            safeEnd();
+          };
+
           synth.speak(utterance);
+
+          // SAFETY NET: SpeechSynthesis onend doesn't fire reliably in all browsers.
+          // Estimate speech duration (~130 words per minute at normal rate) and set a max timeout.
+          const wordCount = ttsText.split(/\s+/).length;
+          const estimatedDurationMs = Math.max(3000, (wordCount / (2.2 * profile.speed)) * 1000 + 1500);
+          setTimeout(() => {
+            if (!endCalled && activePlaybackId === playbackId) {
+              console.warn("SpeechSynthesis safety timeout triggered — onend did not fire.");
+              // Check if synthesis is still speaking
+              if (!synth.speaking) {
+                safeEnd();
+              } else {
+                // Give it one more chance, then force end
+                setTimeout(() => {
+                  safeEnd();
+                }, 2000);
+              }
+            }
+          }, estimatedDurationMs);
+          
         } catch (fallErr) {
           console.error("Critical fallback failure:", fallErr);
           if (activePlaybackId === playbackId) {

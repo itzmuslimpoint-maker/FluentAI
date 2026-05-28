@@ -162,11 +162,49 @@ app.post("/api/coach/respond", async (req, res) => {
     });
 
     const outputText = response.text || "{}";
-    res.json(JSON.parse(outputText));
+    const parsedResponse = JSON.parse(outputText);
+    
+    // Validate that we have a replyText — if Gemini returned empty/invalid, provide fallback
+    if (!parsedResponse.replyText || parsedResponse.replyText.trim().length === 0) {
+      parsedResponse.replyText = `Hmm, that's interesting! I'd love to hear more about that. Can you tell me a bit more?`;
+      parsedResponse.correctedText = parsedResponse.correctedText || message;
+      parsedResponse.wrongWords = parsedResponse.wrongWords || [];
+      parsedResponse.grammarComment = parsedResponse.grammarComment || "Your sentence was fine!";
+      parsedResponse.suggestedVocabulary = parsedResponse.suggestedVocabulary || [];
+      parsedResponse.scores = parsedResponse.scores || { fluency: 80, pronunciation: 80, grammar: 85, vocabulary: 80, confidence: 85 };
+    }
+    
+    res.json(parsedResponse);
 
   } catch (err: any) {
     console.error("AI Generation Error: ", err);
-    res.status(500).json({ error: err.message || "Failed to call Gemini AI" });
+    
+    // CRITICAL: Always return a valid conversational response, never just an error.
+    // The client expects replyText to speak aloud — an error object causes silence.
+    const fallbackReplies = [
+      "That's a great point! I had a little hiccup on my end, but I'm back. Could you say that again or tell me more?",
+      "Oh interesting! Sorry, I missed a beat there. Can you repeat what you just said?",
+      "Right, I'm with you! My connection glitched for a second. What were you saying about that?",
+      "Got it! Hey, I had a brief moment there — could you continue from where you left off?",
+      "Nice! I want to hear more about that. Go ahead, tell me what you think!"
+    ];
+    const randomFallback = fallbackReplies[Math.floor(Math.random() * fallbackReplies.length)];
+    
+    res.json({
+      replyText: randomFallback,
+      originalText: req.body?.message || '',
+      correctedText: req.body?.message || '',
+      wrongWords: [],
+      grammarComment: "Let's keep the conversation flowing!",
+      suggestedVocabulary: [],
+      scores: {
+        fluency: 80,
+        pronunciation: 80,
+        grammar: 85,
+        vocabulary: 80,
+        confidence: 85
+      }
+    });
   }
 });
 
@@ -206,7 +244,9 @@ app.post("/api/coach/mentor", async (req, res) => {
     res.json({ answer: response.text });
   } catch (err: any) {
     console.error("Mentor Error: ", err);
-    res.status(500).json({ error: err.message });
+    res.json({ 
+      answer: `That's a great question! I had a brief technical issue, but here's a quick tip: Focus on practicing your sentence structure by speaking out loud. Try to use the word in a full sentence and repeat it a few times. Keep going — you're doing great!` 
+    });
   }
 });
 
