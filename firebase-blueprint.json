@@ -1,0 +1,127 @@
+{
+  "entities": {
+    "User": {
+      "title": "User Profile",
+      "description": "User profile with CEFR level, XP, coach styles, and streak indicators.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Unique identifier of the user."
+        },
+        "email": {
+          "type": "string",
+          "description": "The user's registered email address."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "The human readable full name of the user."
+        },
+        "isGuest": {
+          "type": "boolean",
+          "description": "Whether registered as an anonymous preview guest."
+        },
+        "level": {
+          "type": "string",
+          "enum": ["Beginner", "Intermediate", "Advanced"],
+          "description": "Assigned CEFR level."
+        },
+        "goals": {
+          "type": "array",
+          "description": "Selected studying goals."
+        },
+        "dailyMinutes": {
+          "type": "integer",
+          "description": "Daily targeted habit minutes."
+        },
+        "preferredTime": {
+          "type": "string",
+          "description": "Morning, Afternoon or Evening preferences."
+        },
+        "weakness": {
+          "type": "string",
+          "description": "Identified weakness focus areas."
+        },
+        "coachStyle": {
+          "type": "string",
+          "description": "Style of personality of AI coaching agents."
+        },
+        "selectedVoiceId": {
+          "type": "string",
+          "description": "Voice id chosen during select coach step."
+        },
+        "streak": {
+          "type": "integer",
+          "description": "Completed consecutive study streak."
+        },
+        "xp": {
+          "type": "integer",
+          "description": "Cumulative gained points multiplier."
+        },
+        "sessionsCompleted": {
+          "type": "integer",
+          "description": "Completed speaking roles count."
+        },
+        "membershipPlan": {
+          "type": "string",
+          "description": "Active Stripe subscription tier."
+        },
+        "achievements": {
+          "type": "array",
+          "description": "Standard reward achievements."
+        },
+        "joinedDate": {
+          "type": "string",
+          "description": "Sign joint creation day date."
+        }
+      },
+      "required": ["uid", "email", "displayName", "level", "goals", "dailyMinutes", "xp", "streak"]
+    },
+    "AssessmentPlan": {
+      "title": "Onboarding Assessment Plan",
+      "description": "Diagnosed roadmap plan containing speaking levels, custom goals, timeline, and weekly challenges.",
+      "type": "object",
+      "properties": {
+        "userLevel": {
+          "type": "string",
+          "description": "Diagnosed speech level indicator."
+        },
+        "weaknesses": {
+          "type": "array",
+          "description": "Computed diagnostic speech errors."
+        },
+        "dailyGoal": {
+          "type": "string",
+          "description": "Action daily study plan target statement."
+        },
+        "recommendedPractices": {
+          "type": "array",
+          "description": "Recommended tailored speak exercises."
+        },
+        "estimatedTimeline": {
+          "type": "string",
+          "description": "Predicted improvement milestones timeline."
+        },
+        "weeklyMilestones": {
+          "type": "array",
+          "description": "Target weekly lessons."
+        },
+        "scores": {
+          "type": "object",
+          "description": "Diagnostic rating metrics scores out of 100."
+        }
+      },
+      "required": ["userLevel", "weaknesses", "dailyGoal", "scores"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "Core account profile records."
+    },
+    "/users/{userId}/private/assessment": {
+      "schema": "AssessmentPlan",
+      "description": "Highly secure personalized diagnostic metrics."
+    }
+  }
+}
