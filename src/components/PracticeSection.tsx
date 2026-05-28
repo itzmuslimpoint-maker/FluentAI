@@ -120,7 +120,7 @@ export default function PracticeSection({
     if (isCallingRef.current && !isSpeakingRef.current && !isLoadingReplyRef.current) {
       longSilenceTimeoutRef.current = setTimeout(() => {
         handleLongSilencePrompt();
-      }, 12000); // Trigger prompt on 12s of user silence
+      }, 18000); // Trigger prompt on 18s of user silence (more natural pacing)
     }
   };
 
@@ -128,11 +128,13 @@ export default function PracticeSection({
     if (!isCallingRef.current || isSpeakingRef.current || isLoadingReplyRef.current) return;
 
     const prompts = [
-      "Take your time. I'm listening.",
-      "What else comes to your mind regarding this?",
-      "Can you expand a little more on that?",
-      "Take your time, no rush.",
-      "That sounds interesting, tell me more about it."
+      "Take your time, no rush at all.",
+      "I'm still here! What are you thinking about?",
+      "It's okay to pause. Whenever you're ready, just say something.",
+      "Hey, still with me? Feel free to share whatever comes to mind.",
+      "No pressure! You can start with something simple if you'd like.",
+      "Sometimes the best way to start is just to describe what you see around you.",
+      "You're doing great! Take a moment and then tell me more."
     ];
     const randomPrompt = prompts[Math.floor(Math.random() * prompts.length)];
     
@@ -158,9 +160,12 @@ export default function PracticeSection({
         rec.interimResults = true;
         rec.lang = 'en-US';
 
-        const stopAndInterruptAI = () => {
-          if (isSpeakingRef.current) {
-            console.log("Interrupting AI voice because user sound was detected");
+        // Only interrupt AI when we detect actual speech words (not just noise)
+        let hasDetectedRealSpeech = false;
+
+        const interruptAIIfSpeaking = () => {
+          if (isSpeakingRef.current && hasDetectedRealSpeech) {
+            console.log("Interrupting AI voice — user started speaking");
             stopVoice();
             setIsSpeaking(false);
           }
@@ -169,19 +174,29 @@ export default function PracticeSection({
 
         rec.onstart = () => {
           setIsListeningMic(true);
+          hasDetectedRealSpeech = false;
           resetLongSilenceTimeout();
         };
 
+        // Don't interrupt on raw sound — wait for actual speech/transcript
         rec.onsoundstart = () => {
-          stopAndInterruptAI();
+          // Do nothing — we wait for onspeechstart or onresult to confirm real speech
         };
 
         rec.onspeechstart = () => {
-          stopAndInterruptAI();
+          // Mark that real speech is happening, but only interrupt after we get actual words
+          hasDetectedRealSpeech = true;
+          // Give a tiny grace period — if AI is almost done speaking, let it finish
+          setTimeout(() => {
+            if (hasDetectedRealSpeech) {
+              interruptAIIfSpeaking();
+            }
+          }, 300);
         };
 
         rec.onresult = (event: any) => {
-          stopAndInterruptAI();
+          hasDetectedRealSpeech = true;
+          interruptAIIfSpeaking();
 
           let interim = '';
           let final = '';
@@ -206,29 +221,50 @@ export default function PracticeSection({
             clearTimeout(doneSpeakingTimeoutRef.current);
           }
 
-          // Trigger AI call after 1.6s of conversational silence
+          // Trigger AI response after 2.2s of silence (natural conversation pause)
+          // This gives users time to think mid-sentence without triggering premature AI responses
           doneSpeakingTimeoutRef.current = setTimeout(() => {
             const submissionText = accumulatedTranscriptRef.current.trim();
-            if (submissionText.length > 1) {
+            if (submissionText.length > 2) {
+              hasDetectedRealSpeech = false;
               processUserVoiceResponse(submissionText);
             }
-          }, 1600);
+          }, 2200);
 
           resetLongSilenceTimeout();
         };
 
         rec.onerror = (e: any) => {
-          console.warn('Continuous SpeechRecognition error event:', e);
+          console.warn('SpeechRecognition error:', e.error);
+          // Auto-recover from transient errors
+          if (e.error === 'network' || e.error === 'audio-capture') {
+            setTimeout(() => {
+              if (isCallingRef.current) {
+                try { rec.start(); } catch (err) {}
+              }
+            }, 1000);
+          }
         };
 
         rec.onend = () => {
-          // Continuous self-healing loop restart
+          hasDetectedRealSpeech = false;
+          // Continuous self-healing loop restart with brief delay to prevent rapid cycling
           if (isCallingRef.current) {
-            try {
-              rec.start();
-            } catch (err) {
-              console.log("Error during SpeechRecognition restart:", err);
-            }
+            setTimeout(() => {
+              if (isCallingRef.current) {
+                try {
+                  rec.start();
+                } catch (err) {
+                  console.log("SpeechRecognition restart delayed retry:", err);
+                  // Retry once more after a longer delay
+                  setTimeout(() => {
+                    if (isCallingRef.current) {
+                      try { rec.start(); } catch (e) {}
+                    }
+                  }, 2000);
+                }
+              }
+            }, 300);
           } else {
             setIsListeningMic(false);
           }
@@ -328,7 +364,7 @@ export default function PracticeSection({
     setActiveSession(session);
     setIsCalling(true);
     
-    const welcome = `Hello! I'm ${currentCoach.name}, your speaking partner. Let's practice our scenario: "${session.title}"! Can you start by sharing your thoughts or experience with this topic?`;
+    const welcome = `Hey! I'm ${currentCoach.name}, your speaking partner today. So we're going to chat about "${session.title}" — sounds fun, right? Just talk to me naturally, like you would with a friend. Don't worry about mistakes, that's what I'm here for! So, tell me — what comes to mind when you think about this topic?`;
     
     setMessages([
       {
@@ -446,7 +482,7 @@ export default function PracticeSection({
       }
     } catch (err) {
       console.error("Coach responses query failure, playing fallback conversation builder:", err);
-      const genericReply = `That was perfectly explained. Could you tell me a little bit more about that from another angle to build our speaking rhythm?`;
+      const genericReply = `Oh nice, I like how you put that! Could you tell me a bit more? Maybe from a different angle — I'm curious to hear your perspective on it.`;
       
       const aiFallbackMsg: Message = {
         id: 'ai_fallback_' + Date.now(),
